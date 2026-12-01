@@ -12,7 +12,9 @@ import {
   GlobalTestConfig,
   UserProfile,
   ItemVersion,
-  VariantMetric
+  VariantMetric,
+  StudioCollection,
+  StudioRequest
 } from '../types';
 
 const DATA_DIR = path.resolve(__dirname, '../../data');
@@ -2008,5 +2010,74 @@ export class Database {
       );
       return this.categoriesCache;
     }
+  }
+
+  // --- API & GRAPHQL STUDIO COLLECTIONS & REQUESTS ---
+  static getStudioCollections(): StudioCollection[] {
+    const collections = readJsonFile<StudioCollection[]>('studio_collections.json', []);
+    if (collections.length === 0) {
+      const defaultCol: StudioCollection = {
+        id: 'col-general',
+        name: 'General',
+        description: 'Colección por defecto para pruebas rápidas de API y GraphQL',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      writeJsonFile('studio_collections.json', [defaultCol]);
+      return [defaultCol];
+    }
+    return collections;
+  }
+
+  static upsertStudioCollection(collection: StudioCollection): StudioCollection {
+    const collections = this.getStudioCollections();
+    const now = new Date().toISOString();
+    const idx = collections.findIndex(c => c.id === collection.id);
+    const saved: StudioCollection = {
+      ...collection,
+      createdAt: idx >= 0 ? collections[idx].createdAt || now : collection.createdAt || now,
+      updatedAt: now
+    };
+    if (idx >= 0) {
+      collections[idx] = saved;
+    } else {
+      collections.push(saved);
+    }
+    writeJsonFile('studio_collections.json', collections);
+    return saved;
+  }
+
+  static deleteStudioCollection(id: string): void {
+    const collections = this.getStudioCollections().filter(c => c.id !== id);
+    writeJsonFile('studio_collections.json', collections);
+    const requests = this.getStudioRequests().filter(r => r.collectionId !== id);
+    writeJsonFile('studio_requests.json', requests);
+  }
+
+  static getStudioRequests(): StudioRequest[] {
+    return readJsonFile<StudioRequest[]>('studio_requests.json', []);
+  }
+
+  static upsertStudioRequest(request: StudioRequest): StudioRequest {
+    const requests = this.getStudioRequests();
+    const now = new Date().toISOString();
+    const idx = requests.findIndex(r => r.id === request.id);
+    const saved: StudioRequest = {
+      ...request,
+      createdAt: idx >= 0 ? requests[idx].createdAt || now : request.createdAt || now,
+      updatedAt: now
+    };
+    if (idx >= 0) {
+      requests[idx] = saved;
+    } else {
+      requests.push(saved);
+    }
+    writeJsonFile('studio_requests.json', requests);
+    return saved;
+  }
+
+  static deleteStudioRequest(id: string): void {
+    const requests = this.getStudioRequests().filter(r => r.id !== id);
+    writeJsonFile('studio_requests.json', requests);
   }
 }

@@ -952,3 +952,79 @@ apiRouter.get('/schema/active', async (req: Request, res: Response) => {
     });
   }
 });
+
+// --- API & GRAPHQL STUDIO (Postman / GraphiQL) ---
+apiRouter.get('/studio/collections', (_req: Request, res: Response) => {
+  res.json(Database.getStudioCollections());
+});
+
+apiRouter.post('/studio/collections', (req: Request, res: Response) => {
+  try {
+    const col = req.body;
+    if (!col || !col.id || !col.name) {
+      return res.status(400).json({ error: 'id and name are required' });
+    }
+    const saved = Database.upsertStudioCollection(col);
+    return res.json(saved);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Error saving studio collection' });
+  }
+});
+
+apiRouter.delete('/studio/collections/:id', (req: Request, res: Response) => {
+  try {
+    Database.deleteStudioCollection(req.params.id);
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Error deleting studio collection' });
+  }
+});
+
+apiRouter.get('/studio/requests', (_req: Request, res: Response) => {
+  res.json(Database.getStudioRequests());
+});
+
+apiRouter.post('/studio/requests', (req: Request, res: Response) => {
+  try {
+    const requestItem = req.body;
+    if (!requestItem || !requestItem.id || !requestItem.name) {
+      return res.status(400).json({ error: 'id and name are required' });
+    }
+    const saved = Database.upsertStudioRequest(requestItem);
+    return res.json(saved);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Error saving studio request' });
+  }
+});
+
+apiRouter.delete('/studio/requests/:id', (req: Request, res: Response) => {
+  try {
+    Database.deleteStudioRequest(req.params.id);
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Error deleting studio request' });
+  }
+});
+
+apiRouter.post('/studio/execute', async (req: Request, res: Response) => {
+  try {
+    const payload = req.body;
+    if (!payload) {
+      return res.status(400).json({ error: 'Request payload is required' });
+    }
+    const result = await FlowExecutionService.executeStudioRequest(payload);
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({
+      status: 0,
+      statusText: 'Server Error',
+      durationMs: 0,
+      sizeBytes: 0,
+      responseBody: null,
+      rawResponseBody: '',
+      responseHeaders: {},
+      resolvedRequest: { url: '', method: 'POST', headers: {} },
+      errorMessage: err.message || 'Error executing studio request'
+    });
+  }
+});

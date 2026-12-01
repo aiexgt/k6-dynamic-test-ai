@@ -12,7 +12,11 @@ import {
   GlobalTestConfig,
   UserProfile,
   ItemVersion,
-  VariantMetric
+  VariantMetric,
+  StudioCollection,
+  StudioRequest,
+  StudioExecutePayload,
+  StudioExecuteResult
 } from './types';
 
 const API_BASE = '/api';
@@ -645,5 +649,72 @@ export const api = {
       throw new Error(err.error || 'Error al forzar sincronización con DB Central');
     }
     return res.json();
+  },
+
+  // API & GraphQL Studio (Postman / GraphiQL)
+  async getStudioCollections(): Promise<StudioCollection[]> {
+    const res = await fetch(`${API_BASE}/studio/collections`, {
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Error fetching studio collections');
+    return res.json();
+  },
+
+  async saveStudioCollection(collection: StudioCollection): Promise<StudioCollection> {
+    const res = await fetch(`${API_BASE}/studio/collections`, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(collection)
+    });
+    if (!res.ok) throw new Error('Error saving studio collection');
+    return res.json();
+  },
+
+  async deleteStudioCollection(id: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/studio/collections/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Error deleting studio collection');
+  },
+
+  async getStudioRequests(): Promise<StudioRequest[]> {
+    const res = await fetch(`${API_BASE}/studio/requests`, {
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Error fetching studio requests');
+    return res.json();
+  },
+
+  async saveStudioRequest(request: StudioRequest): Promise<StudioRequest> {
+    const res = await fetch(`${API_BASE}/studio/requests`, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(request)
+    });
+    if (!res.ok) throw new Error('Error saving studio request');
+    return res.json();
+  },
+
+  async deleteStudioRequest(id: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/studio/requests/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Error deleting studio request');
+  },
+
+  async executeStudioRequest(payload: StudioExecutePayload, signal?: AbortSignal): Promise<StudioExecuteResult> {
+    const res = await fetch(`${API_BASE}/studio/execute`, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+      signal
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok && !data.statusText) {
+      throw new Error(data.errorMessage || data.error || 'Error ejecutando petición en Studio');
+    }
+    return data;
   }
 };

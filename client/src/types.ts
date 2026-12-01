@@ -312,3 +312,66 @@ export interface EnvironmentSettings {
   useMockSimulator: boolean;
   debugMode?: boolean; // Modo Debugger Xdebug
 }
+
+// --- API & GRAPHQL STUDIO (Postman / GraphiQL) ---
+export interface StudioHeaderItem {
+  id: string;
+  key: string;
+  value: string;
+  enabled: boolean;
+}
+
+export interface StudioCollection {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StudioRequest {
+  id: string;
+  collectionId: string;
+  name: string;
+  apiType: ApiType;
+  method: HttpMethod;
+  url: string;
+  query: string;
+  variablesJson: string;
+  body: string;
+  headers: StudioHeaderItem[];
+  disabledEnvHeaders?: string[];
+  description?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StudioExecutePayload {
+  apiType: ApiType;
+  method: HttpMethod;
+  url?: string;
+  query?: string;
+  variablesJson?: string;
+  body?: string;
+  headers?: StudioHeaderItem[];
+  disabledEnvHeaders?: string[];
+  environmentId?: string;
+  variableOverrides?: Record<string, string>;
+}
+
+export interface StudioExecuteResult {
+  status: number;
+  statusText: string;
+  durationMs: number;
+  sizeBytes: number;
+  responseBody: any;
+  rawResponseBody: string;
+  responseHeaders: Record<string, string>;
+  resolvedRequest: {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body?: any;
+  };
+  errorMessage?: string;
+}

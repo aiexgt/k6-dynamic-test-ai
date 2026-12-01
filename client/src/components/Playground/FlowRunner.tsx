@@ -26,7 +26,8 @@ import {
   X,
   BarChart3,
   Users,
-  RefreshCw
+  RefreshCw,
+  Terminal
 } from 'lucide-react';
 import {
   Variant,
@@ -48,6 +49,7 @@ import { FlowExecutionModal } from './FlowExecutionModal';
 import { CsvDatasetModal } from './CsvDatasetModal';
 import { LoadTestModal } from './LoadTestModal';
 import { FlowHeadersModal } from './FlowHeadersModal';
+import { ApiStudioModal } from './ApiStudioModal';
 import { VersionHistoryModal } from '../common/VersionHistoryModal';
 import { CodeEditor } from '../common/CodeEditor';
 import { VariantEditorView } from '../Variants/VariantEditorView';
@@ -136,6 +138,7 @@ export const FlowRunner: React.FC<FlowRunnerProps> = ({
   const [flowCustomHeaders, setFlowCustomHeaders] = useState<Record<string, string>>({});
   const [flowDisabledHeaders, setFlowDisabledHeaders] = useState<string[]>([]);
   const [isHeadersModalOpen, setIsHeadersModalOpen] = useState(false);
+  const [isApiStudioModalOpen, setIsApiStudioModalOpen] = useState(false);
   const [isSyncingCentral, setIsSyncingCentral] = useState(false);
   const [internalDebugMode] = useState<boolean>(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('flowrunner_debug_mode') === 'true';
@@ -1154,6 +1157,16 @@ export const FlowRunner: React.FC<FlowRunnerProps> = ({
                 )}
               </button>
             )}
+
+            {/* Botón API & GraphQL Studio (Postman / GraphiQL) */}
+            <button
+              onClick={() => setIsApiStudioModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-orange-200 dark:border-orange-800/60 bg-orange-50 dark:bg-orange-950/40 hover:bg-orange-100 dark:hover:bg-orange-900/50 text-orange-700 dark:text-orange-300 text-xs font-bold transition-all shadow-xs"
+              title="Abrir gestor de pruebas API & GraphQL (tipo Postman / GraphiQL)"
+            >
+              <Terminal className="w-3.5 h-3.5 text-orange-500" />
+              <span>API Studio</span>
+            </button>
 
             {/* Botón Pruebas de Carga Multi-usuario (k6) */}
             <button
@@ -2194,6 +2207,18 @@ export const FlowRunner: React.FC<FlowRunnerProps> = ({
             `Cabeceras de flujo actualizadas (${customCount} agregadas, ${disabledCount} canceladas)`,
             'success'
           );
+        }}
+      />
+
+      <ApiStudioModal
+        isOpen={isApiStudioModalOpen}
+        onClose={() => setIsApiStudioModalOpen(false)}
+        environments={environments}
+        activeEnvironmentId={activeEnvId}
+        variants={variants}
+        executionContext={executionContext}
+        onEnvironmentUpdated={updatedEnv => {
+          setInternalEnvs(prev => prev.map(e => (e.id === updatedEnv.id ? updatedEnv : e)));
         }}
       />
     </div>

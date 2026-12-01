@@ -11,7 +11,9 @@ import {
   GlobalTestConfig,
   CustomValidation,
   Variant,
-  ExecutionStatus
+  ExecutionStatus,
+  StudioExecutePayload,
+  StudioExecuteResult
 } from '../types';
 
 export function resolveJsonPath(obj: any, path: string): any {
@@ -1063,5 +1065,214 @@ export class FlowExecutionService {
 
     Database.addHistoryEntry(result);
     return result;
+  }
+
+  /**
+   * Executes an ad-hoc API / GraphQL request from the Playground Studio using the selected environment
+   * and editable variable overrides.
+   */
+  static async executeStudioRequest(payload: StudioExecutePayload): Promise<StudioExecuteResult> {
+    const startTime = performance.now();
+    const settings = Database.getSettings();
+    const env = payload.environmentId
+      ? Database.getEnvironmentById(payload.environmentId)
+      : settings.activeEnvironmentId
+      ? Database.getEnvironmentById(settings.activeEnvironmentId)
+      : null;
+
+    const baseGraphqlUrl = env?.magentoUrl || settings.magentoUrl || '';
+    const baseRestUrl = env?.magentoRestUrl || settings.magentoRestUrl || baseGraphqlUrl;
+
+    const mergedVars: Record<string, any> = {
+      ...(env?.variables || settings.variables || {}),
+      storeCode: env?.storeCode || settings.storeCode || '',
+      magentoUrl: baseGraphqlUrl,
+      magentoRestUrl: baseRestUrl,
+      ...(payload.variableOverrides || {})
+    };
+
+    // Build URL
+    let rawUrl = (payload.url || '').trim();
+    if (!rawUrl) {
+      rawUrl = payload.apiType === 'GRAPHQL' ? baseGraphqlUrl : baseRestUrl;
+    } else if (rawUrl.startsWith('/')) {
+      const base = payload.apiType === 'GRAPHQL' ? baseGraphqlUrl : baseRestUrl;
+      rawUrl = `${base.replace(/\/+$/, '')}${rawUrl}`;
+    }
+    const resolvedUrl = interpolateString(rawUrl, mergedVars);
+
+    // Build Headers (Environment -> API-type specific -> Disabled filter -> Custom Studio headers)
+    const disabledSet = new Set((payload.disabledEnvHeaders || []).map(h => h.toLowerCase()));
+    const rawHeaders: Record<string, string> = {};
+
+    const envBaseHeaders = env?.customHeaders || settings.customHeaders || {};
+    const envTypeHeaders =
+      payload.apiType === 'GRAPHQL'
+        ? env?.graphqlHeaders || settings.graphqlHeaders || {}
+        : env?.restHeaders || settings.restHeaders || {};
+
+    for (const [k, v] of Object.entries({ ...envBaseHeaders, ...envTypeHeaders })) {
+      if (!disabledSet.has(k.toLowerCase()) && v !== undefined && v !== null) {
+        rawHeaders[k] = interpolateString(String(v), mergedVars);
+      }
+    }
+
+    if (payload.headers) {
+      for (const h of payload.headers) {
+        if (h.enabled && h.key.trim()) {
+          // Case-insensitive replace if overriding an inherited header
+          const existingKey = Object.keys(rawHeaders).find(k => k.toLowerCase() === h.key.trim().toLowerCase());
+          if (existingKey && existingKey !== h.key.trim()) {
+            delete rawHeaders[existingKey];
+          }
+          rawHeaders[h.key.trim()] = interpolateString(h.value || '', mergedVars);
+        }
+      }
+    }
+
+    if (settings.debugMode) {
+      const xdebugCookie = 'XDEBUG_SESSION=PHPSTORM';
+      const existingCookieKey = Object.keys(rawHeaders).find(k => k.toLowerCase() === 'cookie');
+      if (existingCookieKey) {
+        if (!rawHeaders[existingCookieKey].includes('XDEBUG_SESSION=')) {
+          rawHeaders[existingCookieKey] = `${rawHeaders[existingCookieKey]}; ${xdebugCookie}`;
+        }
+      } else {
+        rawHeaders['Cookie'] = xdebugCookie;
+      }
+    }
+
+    // Build Body
+    const method = payload.apiType === 'GRAPHQL' ? payload.method || 'POST' : payload.method || 'GET';
+    let requestBodyStr: string | undefined;
+    let resolvedBodyPreview: any;
+
+    if (payload.apiType === 'GRAPHQL') {
+      const resolvedQuery = interpolateString(payload.query || '', mergedVars);
+      let parsedVariables: any = {};
+      if (payload.variablesJson && payload.variablesJson.trim()) {
+        const interpolatedVarStr = interpolateString(payload.variablesJson, mergedVars);
+        try {
+          parsedVariables = JSON.parse(interpolatedVarStr);
+        } catch {
+          parsedVariables = interpolatedVarStr;
+        }
+      }
+      if (method !== 'GET') {
+        const gqlPayload = { query: resolvedQuery, variables: parsedVariables };
+        requestBodyStr = JSON.stringify(gqlPayload);
+        resolvedBodyPreview = gqlPayload;
+        if (!Object.keys(rawHeaders).some(k => k.toLowerCase() === 'content-type')) {
+          rawHeaders['Content-Type'] = 'application/json';
+        }
+      }
+    } else if (method !== 'GET' && method !== 'DELETE' && payload.body && payload.body.trim()) {
+      const interpolatedBody = interpolateString(payload.body, mergedVars);
+      requestBodyStr = interpolatedBody;
+      try {
+        resolvedBodyPreview = JSON.parse(interpolatedBody);
+      } catch {
+        resolvedBodyPreview = interpolatedBody;
+      }
+      if (!Object.keys(rawHeaders).some(k => k.toLowerCase() === 'content-type')) {
+        rawHeaders['Content-Type'] = 'application/json';
+      }
+    }
+
+    // Mock Simulator Support
+    if ((env?.useMockSimulator ?? settings.useMockSimulator) && payload.apiType === 'GRAPHQL') {
+      const gqlBody = typeof resolvedBodyPreview === 'object' ? resolvedBodyPreview : { query: payload.query || '', variables: {} };
+      const mockResult = await executeMockGraphQL(gqlBody.query, gqlBody.variables || {});
+      const rawResponseBody = JSON.stringify(mockResult, null, 2);
+      return {
+        status: 200,
+        statusText: 'OK (Simulador)',
+        durationMs: Math.round(performance.now() - startTime),
+        sizeBytes: Buffer.byteLength(rawResponseBody, 'utf-8'),
+        responseBody: mockResult,
+        rawResponseBody,
+        responseHeaders: { 'content-type': 'application/json', 'x-mock-simulator': 'true' },
+        resolvedRequest: {
+          url: resolvedUrl || 'mock://graphql',
+          method,
+          headers: rawHeaders,
+          body: resolvedBodyPreview
+        }
+      };
+    }
+
+    if (!resolvedUrl || !/^https?:\/\//i.test(resolvedUrl)) {
+      return {
+        status: 0,
+        statusText: 'URL inválida',
+        durationMs: Math.round(performance.now() - startTime),
+        sizeBytes: 0,
+        responseBody: null,
+        rawResponseBody: '',
+        responseHeaders: {},
+        resolvedRequest: {
+          url: resolvedUrl,
+          method,
+          headers: rawHeaders,
+          body: resolvedBodyPreview
+        },
+        errorMessage: `URL inválida o no definida: "${resolvedUrl}". Verifica el entorno activo o escribe una URL completa (http:// o https://).`
+      };
+    }
+
+    try {
+      const response = await fetch(resolvedUrl, {
+        method,
+        headers: rawHeaders,
+        body: requestBodyStr
+      });
+
+      const rawResponseBody = await response.text();
+      const durationMs = Math.round(performance.now() - startTime);
+      const responseHeaders: Record<string, string> = {};
+      response.headers.forEach((value, key) => {
+        responseHeaders[key] = value;
+      });
+
+      let parsedBody: any = rawResponseBody;
+      try {
+        parsedBody = JSON.parse(rawResponseBody);
+      } catch {
+        // Keep raw text for non-JSON responses
+      }
+
+      return {
+        status: response.status,
+        statusText: response.statusText || '',
+        durationMs,
+        sizeBytes: Buffer.byteLength(rawResponseBody, 'utf-8'),
+        responseBody: parsedBody,
+        rawResponseBody,
+        responseHeaders,
+        resolvedRequest: {
+          url: resolvedUrl,
+          method,
+          headers: rawHeaders,
+          body: resolvedBodyPreview
+        }
+      };
+    } catch (err: any) {
+      return {
+        status: 0,
+        statusText: 'Network Error',
+        durationMs: Math.round(performance.now() - startTime),
+        sizeBytes: 0,
+        responseBody: null,
+        rawResponseBody: '',
+        responseHeaders: {},
+        resolvedRequest: {
+          url: resolvedUrl,
+          method,
+          headers: rawHeaders,
+          body: resolvedBodyPreview
+        },
+        errorMessage: err.message || 'Error de red ejecutando la petición'
+      };
+    }
   }
 }
