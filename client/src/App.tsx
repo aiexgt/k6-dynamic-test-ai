@@ -8,6 +8,7 @@ import { CategoriesView } from './components/Categories/CategoriesView';
 import { EnvironmentsView } from './components/Environments/EnvironmentsView';
 import { GlobalTestsView } from './components/GlobalTests/GlobalTestsView';
 import { BenchmarkDashboard } from './components/Analytics/BenchmarkDashboard';
+import { ApiStudioView } from './components/Studio/ApiStudioView';
 import { SettingsModal } from './components/Settings/SettingsModal';
 import { UserProfileModal } from './components/common/UserProfileModal';
 import { TrashModal } from './components/common/TrashModal';
@@ -22,7 +23,7 @@ export function App() {
   const getInitialTab = (): NavigationTab => {
     const p = typeof window !== 'undefined' ? window.location.pathname.replace(/^\//, '').toLowerCase() : '';
     const validTabs: NavigationTab[] = [
-      'playground', 'flows', 'flow-sets', 'variants', 'categories', 'environments', 'global-tests', 'analytics'
+      'playground', 'flows', 'flow-sets', 'variants', 'categories', 'environments', 'global-tests', 'analytics', 'api-studio'
     ];
     for (const t of validTabs) {
       if (p.startsWith(t)) return t;
@@ -342,7 +343,7 @@ export function App() {
         isSyncing={isSyncing}
       />
 
-      <main className="flex-1 pb-10">
+      <main className={activeTab === 'api-studio' ? 'flex-1 flex flex-col min-h-0' : 'flex-1 pb-10'}>
         {activeTab === 'playground' && (
           <FlowRunner
             initialFlow={loadedFlow}
@@ -401,6 +402,16 @@ export function App() {
         )}
         {activeTab === 'global-tests' && <GlobalTestsView />}
         {activeTab === 'analytics' && <BenchmarkDashboard />}
+        {activeTab === 'api-studio' && (
+          <ApiStudioView
+            environments={environments}
+            activeEnvironmentId={settings?.activeEnvironmentId}
+            variants={variants}
+            onEnvironmentUpdated={updatedEnv => {
+              setEnvironments(prev => prev.map(e => (e.id === updatedEnv.id ? updatedEnv : e)));
+            }}
+          />
+        )}
       </main>
 
       {/* General Settings & Import/Export Modal */}

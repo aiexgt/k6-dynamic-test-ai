@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { createPortal } from 'react-dom';
 import {
   X,
   Play,
@@ -44,9 +43,7 @@ import { GraphQLSchemaService } from '../../services/graphqlSchemaService';
 import { useFeedback } from '../../context/FeedbackContext';
 import { parseUrlToPathAndParams, buildUrlFromPathAndParams } from '../../utils/urlParams';
 
-interface ApiStudioModalProps {
-  isOpen: boolean;
-  onClose: () => void;
+interface ApiStudioViewProps {
   environments: Environment[];
   activeEnvironmentId?: string;
   variants: Variant[];
@@ -133,9 +130,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
-  isOpen,
-  onClose,
+export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
   environments,
   activeEnvironmentId,
   variants,
@@ -210,18 +205,16 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
     [tabs, activeTabId]
   );
 
-  // Sync selectedEnvId when modal opens
+  // Sync selectedEnvId when activeEnvironmentId or environments change
   useEffect(() => {
-    if (isOpen) {
-      if (activeEnvironmentId) {
-        setSelectedEnvId(activeEnvironmentId);
-      } else if (!selectedEnvId && environments.length > 0) {
-        setSelectedEnvId(environments[0].id);
-      }
+    if (activeEnvironmentId) {
+      setSelectedEnvId(activeEnvironmentId);
+    } else if (!selectedEnvId && environments.length > 0) {
+      setSelectedEnvId(environments[0].id);
     }
-  }, [isOpen, activeEnvironmentId, environments]);
+  }, [activeEnvironmentId, environments]);
 
-  // Load collections & saved requests when modal opens
+  // Load collections & saved requests on mount
   const loadStudioData = useCallback(async () => {
     try {
       const [cols, reqs] = await Promise.all([
@@ -241,10 +234,8 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      loadStudioData();
-    }
-  }, [isOpen, loadStudioData]);
+    loadStudioData();
+  }, [loadStudioData]);
 
   // Populate editable environment variables whenever activeEnv changes
   const resetEditableEnvFromSource = useCallback((env: Environment | null) => {
@@ -262,10 +253,10 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (isOpen && activeEnv) {
+    if (activeEnv) {
       resetEditableEnvFromSource(activeEnv);
     }
-  }, [isOpen, activeEnv?.id, resetEditableEnvFromSource]);
+  }, [activeEnv?.id, resetEditableEnvFromSource]);
 
   // Build flat variable map from editableEnvVars + URLs
   const currentVarMap = useMemo(() => {
@@ -313,10 +304,10 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
   }, [selectedEnvId]);
 
   useEffect(() => {
-    if (isOpen && showSchemaDocs) {
+    if (showSchemaDocs) {
       refreshSchemaExplorer(false);
     }
-  }, [isOpen, showSchemaDocs, refreshSchemaExplorer]);
+  }, [showSchemaDocs, refreshSchemaExplorer]);
 
   // Update active tab helper
   const updateActiveTab = useCallback((patch: Partial<StudioTab>) => {
@@ -492,7 +483,6 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
 
   // Keyboard shortcut Cmd/Ctrl + Enter to send
   useEffect(() => {
-    if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
@@ -875,8 +865,6 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
     return checks;
   }, [activeTab?.result, activeTab?.apiType]);
 
-  if (!isOpen) return null;
-
   const filteredRequests = savedRequests.filter(r =>
     r.name.toLowerCase().includes(sidebarSearch.toLowerCase()) ||
     r.url.toLowerCase().includes(sidebarSearch.toLowerCase())
@@ -892,9 +880,8 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
     h.url.toLowerCase().includes(sidebarSearch.toLowerCase())
   );
 
-  return createPortal(
-    <div className="fixed inset-0 z-[100] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-      <div className="w-[95vw] h-[95vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+  return (
+    <div className="h-[calc(100vh-3.5rem)] w-full bg-white dark:bg-slate-900 flex flex-col overflow-hidden">
         {/* TOP HEADER */}
         <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3">
@@ -973,15 +960,6 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
               title={splitLayout === 'vertical' ? 'Cambiar a vista lado a lado' : 'Cambiar a vista arriba/abajo'}
             >
               {splitLayout === 'vertical' ? <Columns2 className="w-4 h-4" /> : <Rows2 className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
-              title="Cerrar Studio"
-            >
-              <X className="w-5 h-5" />
             </button>
           </div>
         </div>
@@ -2266,7 +2244,6 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
             </aside>
           )}
         </div>
-      </div>
 
       {/* SAVE AS MODAL */}
       {saveAsModalOpen && (
@@ -2318,7 +2295,6 @@ export const ApiStudioModal: React.FC<ApiStudioModalProps> = ({
           </div>
         </div>
       )}
-    </div>,
-    document.body
+    </div>
   );
 };

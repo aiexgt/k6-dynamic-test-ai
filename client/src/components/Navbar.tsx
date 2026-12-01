@@ -14,12 +14,13 @@ import {
   Trash2,
   ListOrdered,
   RefreshCw,
-  Bug
+  Bug,
+  Terminal
 } from 'lucide-react';
 import { Environment, UserProfile } from '../types';
 import { SearchableSelect } from './common/SearchableSelect';
 
-export type NavigationTab = 'playground' | 'flows' | 'flow-sets' | 'variants' | 'categories' | 'environments' | 'global-tests' | 'analytics';
+export type NavigationTab = 'playground' | 'flows' | 'flow-sets' | 'variants' | 'categories' | 'environments' | 'global-tests' | 'analytics' | 'api-studio';
 
 interface NavbarProps {
   activeTab: NavigationTab;
@@ -262,6 +263,19 @@ export const Navbar: React.FC<NavbarProps> = ({
             title={isDark ? 'Modo claro' : 'Modo oscuro'}
           >
             {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-700" />}
+          </button>
+
+          {/* API & GraphQL Studio Launcher (Icon only) */}
+          <button
+            onClick={() => setActiveTab(activeTab === 'api-studio' ? 'playground' : 'api-studio')}
+            className={`p-1.5 rounded-lg border transition-all ${
+              activeTab === 'api-studio'
+                ? 'bg-orange-500/15 border-orange-500/40 text-orange-600 dark:text-orange-400 shadow-xs'
+                : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:text-orange-600 dark:hover:text-orange-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="API & GraphQL Studio (Postman / GraphiQL)"
+          >
+            <Terminal className="w-3.5 h-3.5" />
           </button>
 
           {/* Xdebug Debugger Mode Toggle (Icon only) */}
