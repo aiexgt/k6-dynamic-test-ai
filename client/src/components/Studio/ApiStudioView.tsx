@@ -24,7 +24,12 @@ import {
   XCircle,
   Edit2,
   Globe,
-  RotateCcw
+  RotateCcw,
+  Eye,
+  Upload,
+  Download,
+  KeyRound,
+  ChevronRight
 } from 'lucide-react';
 import {
   ApiType,
@@ -42,6 +47,13 @@ import { CodeEditor } from '../common/CodeEditor';
 import { GraphQLSchemaService } from '../../services/graphqlSchemaService';
 import { useFeedback } from '../../context/FeedbackContext';
 import { parseUrlToPathAndParams, buildUrlFromPathAndParams } from '../../utils/urlParams';
+import {
+  parsePostmanCollectionToStudio,
+  exportStudioCollectionToPostman,
+  parsePostmanEnvironment,
+  exportEnvironmentToPostman,
+  parseCurlCommand
+} from '../../utils/postmanTransfer';
 
 interface ApiStudioViewProps {
   environments: Environment[];
@@ -49,7 +61,10 @@ interface ApiStudioViewProps {
   variants: Variant[];
   executionContext?: ExecutionContext;
   onEnvironmentUpdated?: (updatedEnv: Environment) => void;
+  onEnvironmentCreated?: (newEnv: Environment) => void;
 }
+
+type StudioAuthType = 'inherit' | 'bearer' | 'basic' | 'apikey';
 
 interface StudioTab {
   tabId: string;
@@ -64,6 +79,12 @@ interface StudioTab {
   body: string;
   headers: StudioHeaderItem[];
   disabledEnvHeaders: string[];
+  authType?: StudioAuthType;
+  authToken?: string;
+  authUsername?: string;
+  authPassword?: string;
+  authApiKeyName?: string;
+  authApiKeyValue?: string;
   isDirty: boolean;
   isLoading: boolean;
   result?: StudioExecuteResult | null;
@@ -86,8 +107,17 @@ interface StudioHistoryEntry {
 }
 
 type SidebarSection = 'collections' | 'variants' | 'history';
-type RequestPanelTab = 'primary' | 'secondary' | 'headers' | 'envVars' | 'curl';
+type RequestPanelTab = 'primary' | 'secondary' | 'auth' | 'headers' | 'envVars' | 'curl';
 type ResponsePanelTab = 'body' | 'headers' | 'sent' | 'tests';
+type ResponseViewMode = 'pretty' | 'raw' | 'preview';
+
+const METHOD_COLOR_CLASSES: Record<HttpMethod, string> = {
+  GET: 'text-emerald-600 dark:text-emerald-400',
+  POST: 'text-amber-600 dark:text-amber-400',
+  PUT: 'text-blue-600 dark:text-blue-400',
+  PATCH: 'text-violet-600 dark:text-violet-400',
+  DELETE: 'text-rose-600 dark:text-rose-400'
+};
 
 const HISTORY_STORAGE_KEY = 'api_studio_history_v1';
 
@@ -135,7 +165,8 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
   activeEnvironmentId,
   variants,
   executionContext,
-  onEnvironmentUpdated
+  onEnvironmentUpdated,
+  onEnvironmentCreated
 }) => {
   const { toast } = useFeedback();
 
@@ -190,9 +221,15 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
     }
   });
 
-  // Response search / copy
+  // Response search / copy & Postman-like UI states
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [responseSearch, setResponseSearch] = useState<string>('');
+  const [responseViewMode, setResponseViewMode] = useState<ResponseViewMode>('pretty');
+  const [showQuickLook, setShowQuickLook] = useState<boolean>(false);
+  const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [importTab, setImportTab] = useState<'collection' | 'curl' | 'environment'>('collection');
+  const [importText, setImportText] = useState<string>('');
+  const [isImporting, setIsImporting] = useState<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const activeEnv = useMemo(
@@ -407,6 +444,31 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
     setTabs(prev => prev.map(t => (t.tabId === targetTabId ? { ...t, isLoading: true } : t)));
 
     try {
+      const effectiveHeaders = [...activeTab.headers];
+      if (activeTab.authType === 'bearer' && activeTab.authToken?.trim()) {
+        effectiveHeaders.push({
+          id: 'studio-auth-bearer',
+          key: 'Authorization',
+          value: `Bearer ${activeTab.authToken.trim()}`,
+          enabled: true
+        });
+      } else if (activeTab.authType === 'basic' && (activeTab.authUsername || activeTab.authPassword)) {
+        const encoded = btoa(`${activeTab.authUsername || ''}:${activeTab.authPassword || ''}`);
+        effectiveHeaders.push({
+          id: 'studio-auth-basic',
+          key: 'Authorization',
+          value: `Basic ${encoded}`,
+          enabled: true
+        });
+      } else if (activeTab.authType === 'apikey' && activeTab.authApiKeyName?.trim()) {
+        effectiveHeaders.push({
+          id: 'studio-auth-apikey',
+          key: activeTab.authApiKeyName.trim(),
+          value: activeTab.authApiKeyValue || '',
+          enabled: true
+        });
+      }
+
       const result = await api.executeStudioRequest(
         {
           apiType: activeTab.apiType,
@@ -415,7 +477,7 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
           query: activeTab.query,
           variablesJson: activeTab.variablesJson,
           body: activeTab.body,
-          headers: activeTab.headers,
+          headers: effectiveHeaders,
           disabledEnvHeaders: activeTab.disabledEnvHeaders,
           environmentId: selectedEnvId,
           variableOverrides: currentVarMap
@@ -481,17 +543,106 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
     }
   };
 
-  // Keyboard shortcut Cmd/Ctrl + Enter to send
+  // Keyboard shortcuts: Cmd/Ctrl + Enter to send, Cmd/Ctrl + S to save
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         handleSendRequest();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveActiveTab(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   });
+
+  // Import Postman Collection / cURL / Postman Environment
+  const handleImportFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImportText(String(reader.result || ''));
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleExecuteImport = async () => {
+    if (!importText.trim()) {
+      toast('Pega el contenido o sube un archivo primero', 'info');
+      return;
+    }
+    setIsImporting(true);
+    try {
+      if (importTab === 'curl') {
+        const parsed = parseCurlCommand(importText);
+        const newTab = createEmptyTab(collections[0]?.id || 'col-general', {
+          name: parsed.url ? parsed.url.split('/').filter(Boolean).pop()?.split('?')[0] || 'cURL Importado' : 'cURL Importado',
+          apiType: parsed.apiType,
+          method: parsed.method,
+          url: parsed.url,
+          query: parsed.query,
+          variablesJson: parsed.variablesJson,
+          body: parsed.body,
+          headers: parsed.headers,
+          isDirty: true
+        });
+        setTabs(prev => [...prev, newTab]);
+        setActiveTabId(newTab.tabId);
+        setImportModalOpen(false);
+        setImportText('');
+        toast('Comando cURL importado en nueva pestaña', 'success');
+      } else if (importTab === 'collection') {
+        const json = JSON.parse(importText);
+        const parsed = parsePostmanCollectionToStudio(json);
+        if (parsed.requests.length === 0) {
+          toast('No se encontraron peticiones dentro de la colección Postman', 'info');
+          setIsImporting(false);
+          return;
+        }
+        const newCol = await api.saveStudioCollection({
+          id: `col-${Date.now().toString(36)}`,
+          name: parsed.collectionName,
+          description: parsed.description
+        });
+        const createdReqs: StudioRequest[] = [];
+        for (let i = 0; i < parsed.requests.length; i++) {
+          const r = parsed.requests[i];
+          const saved = await api.saveStudioRequest({
+            ...r,
+            id: `req-${Date.now().toString(36)}-${i}`,
+            collectionId: newCol.id
+          });
+          createdReqs.push(saved);
+        }
+        setCollections(prev => [...prev, newCol]);
+        setSavedRequests(prev => [...prev, ...createdReqs]);
+        setExpandedCols(prev => ({ ...prev, [newCol.id]: true }));
+        if (createdReqs[0]) {
+          openSavedRequestInTab(createdReqs[0]);
+        }
+        setImportModalOpen(false);
+        setImportText('');
+        toast(`Colección "${newCol.name}" importada con ${createdReqs.length} peticiones`, 'success');
+      } else if (importTab === 'environment') {
+        const json = JSON.parse(importText);
+        const parsedEnv = parsePostmanEnvironment(json);
+        const createdEnv = await api.createEnvironment(parsedEnv);
+        onEnvironmentCreated?.(createdEnv);
+        setSelectedEnvId(createdEnv.id);
+        setImportModalOpen(false);
+        setImportText('');
+        toast(`Entorno "${createdEnv.name}" importado de Postman`, 'success');
+      }
+    } catch (err: any) {
+      toast(err.message || 'Error al importar. Verifica el formato.', 'error');
+    } finally {
+      setIsImporting(false);
+    }
+  };
 
   // Collection CRUD
   const handleCreateCollection = async () => {
@@ -904,21 +1055,139 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Environment Selector */}
-            <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-1">
-              <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <select
-                value={selectedEnvId}
-                onChange={e => setSelectedEnvId(e.target.value)}
-                className="text-xs font-semibold bg-transparent text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
-                title="Seleccionar entorno activo para Studio"
+            {/* Import Postman / cURL Button */}
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-bold transition-all"
+              title="Importar Colección Postman (.json), Entorno Postman o comando cURL"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Importar</span>
+            </button>
+
+            {/* Environment Selector + Postman Quick-Look Eye */}
+            <div className="relative flex items-center gap-1">
+              <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-1">
+                <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <select
+                  value={selectedEnvId}
+                  onChange={e => setSelectedEnvId(e.target.value)}
+                  className="text-xs font-semibold bg-transparent text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
+                  title="Seleccionar entorno activo para Studio"
+                >
+                  {environments.map(env => (
+                    <option key={env.id} value={env.id} className="bg-white dark:bg-slate-900">
+                      {env.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowQuickLook(prev => !prev)}
+                className={`p-1.5 rounded-xl border transition-all ${
+                  showQuickLook || envModified
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-600 dark:text-amber-400'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+                title="Vista rápida y edición de variables del entorno (Quick-Look)"
               >
-                {environments.map(env => (
-                  <option key={env.id} value={env.id} className="bg-white dark:bg-slate-900">
-                    {env.name}
-                  </option>
-                ))}
-              </select>
+                <Eye className="w-4 h-4" />
+              </button>
+
+              {showQuickLook && (
+                <div className="absolute right-0 top-full mt-2 w-[420px] max-w-[90vw] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-50 p-4 space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <Eye className="w-3.5 h-3.5 text-amber-500" />
+                        <span>Entorno: {activeEnv?.name || 'N/A'}</span>
+                      </h4>
+                      <span className="text-[10px] text-slate-400">Edición rápida en vivo</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {activeEnv && (
+                        <button
+                          type="button"
+                          onClick={() => exportEnvironmentToPostman(activeEnv)}
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-indigo-600"
+                          title="Exportar entorno a Postman (.postman_environment.json)"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickLook(false)}
+                        className="p-1 text-slate-400 hover:text-slate-700"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
+                    {editableEnvVars.length === 0 ? (
+                      <div className="text-xs text-slate-400 italic py-4 text-center">
+                        Sin variables definidas en este entorno.
+                      </div>
+                    ) : (
+                      editableEnvVars.map(item => (
+                        <div key={item.id} className="grid grid-cols-12 gap-1.5 items-center">
+                          <input
+                            type="text"
+                            value={item.key}
+                            onChange={e => {
+                              setEditableEnvVars(prev =>
+                                prev.map(r => (r.id === item.id ? { ...r, key: e.target.value } : r))
+                              );
+                              setEnvModified(true);
+                            }}
+                            placeholder="clave"
+                            className="col-span-5 px-2 py-1 text-[11px] font-mono font-semibold rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                          />
+                          <input
+                            type="text"
+                            value={item.value}
+                            onChange={e => {
+                              setEditableEnvVars(prev =>
+                                prev.map(r => (r.id === item.id ? { ...r, value: e.target.value } : r))
+                              );
+                              setEnvModified(true);
+                            }}
+                            placeholder="valor"
+                            className="col-span-7 px-2 py-1 text-[11px] font-mono rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                          />
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditableEnvVars(prev => [...prev, { id: `envvar-${Date.now()}`, key: '', value: '' }]);
+                        setEnvModified(true);
+                      }}
+                      className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Agregar variable</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!activeEnv || isSavingEnv}
+                      onClick={handleSaveEnvChanges}
+                      className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold disabled:opacity-50"
+                    >
+                      {isSavingEnv ? 'Guardando...' : 'Guardar en Entorno'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Quick Environment Variables Button */}
@@ -1102,6 +1371,19 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
                         )}
 
                         <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              const colReqs = savedRequests.filter(r => r.collectionId === col.id);
+                              exportStudioCollectionToPostman(col, colReqs);
+                              toast(`Colección "${col.name}" exportada para Postman`, 'success');
+                            }}
+                            className="p-1 text-slate-400 hover:text-orange-500"
+                            title="Exportar colección a Postman (.json)"
+                          >
+                            <Download className="w-3 h-3" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -1294,121 +1576,131 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
               </button>
             </div>
 
-            {/* REQUEST BAR (Protocol + Method + URL + Send + Save) */}
+            {/* REQUEST BAR (Postman Breadcrumbs + Unified Method/URL/Send) */}
             {activeTab && (
-              <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2 shrink-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Editable Request Name */}
-                  <input
-                    type="text"
-                    value={activeTab.name}
-                    onChange={e => updateActiveTab({ name: e.target.value, isDirty: true })}
-                    className="w-44 px-2.5 py-1.5 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    placeholder="Nombre de petición"
-                  />
-
-                  {/* Protocol Toggle */}
-                  <div className="flex items-center bg-slate-100 dark:bg-slate-950 p-0.5 rounded-xl border border-slate-200 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => updateActiveTab({ apiType: 'GRAPHQL', method: 'POST', isDirty: true })}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
-                        activeTab.apiType === 'GRAPHQL'
-                          ? 'bg-fuchsia-600 text-white shadow-2xs'
-                          : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      GraphQL
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateActiveTab({ apiType: 'REST', isDirty: true })}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
-                        activeTab.apiType === 'REST'
-                          ? 'bg-emerald-600 text-white shadow-2xs'
-                          : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      REST
-                    </button>
+              <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5 shrink-0">
+                {/* Breadcrumb + Editable Request Name + Save */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="text-slate-400 font-medium flex items-center gap-1">
+                      <Folder className="w-3.5 h-3.5 text-amber-500" />
+                      {collections.find(c => c.id === activeTab.collectionId)?.name || 'General'}
+                    </span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={activeTab.name}
+                      onChange={e => updateActiveTab({ name: e.target.value, isDirty: true })}
+                      className="px-2 py-0.5 text-xs font-bold rounded-lg bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 focus:bg-slate-50 dark:focus:bg-slate-950 border border-transparent focus:border-indigo-500 text-slate-900 dark:text-white focus:outline-none min-w-[180px]"
+                      placeholder="Nombre de petición"
+                    />
                   </div>
 
-                  {/* HTTP Method */}
-                  <select
-                    value={activeTab.method}
-                    onChange={e => updateActiveTab({ method: e.target.value as HttpMethod, isDirty: true })}
-                    className="px-2.5 py-1.5 text-xs font-mono font-bold rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 focus:outline-none"
-                  >
-                    {activeTab.apiType === 'GRAPHQL' ? (
-                      <>
-                        <option value="POST">POST</option>
-                        <option value="GET">GET</option>
-                      </>
-                    ) : (
-                      <>
-                        <option value="GET">GET</option>
-                        <option value="POST">POST</option>
-                        <option value="PUT">PUT</option>
-                        <option value="PATCH">PATCH</option>
-                        <option value="DELETE">DELETE</option>
-                      </>
-                    )}
-                  </select>
+                  <div className="flex items-center gap-2">
+                    {/* Protocol Toggle */}
+                    <div className="flex items-center bg-slate-100 dark:bg-slate-950 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => updateActiveTab({ apiType: 'GRAPHQL', method: 'POST', isDirty: true })}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition-all ${
+                          activeTab.apiType === 'GRAPHQL'
+                            ? 'bg-fuchsia-600 text-white shadow-2xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        GraphQL
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateActiveTab({ apiType: 'REST', isDirty: true })}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition-all ${
+                          activeTab.apiType === 'REST'
+                            ? 'bg-emerald-600 text-white shadow-2xs'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        REST
+                      </button>
+                    </div>
 
-                  {/* URL Input */}
-                  <input
-                    type="text"
-                    value={activeTab.url}
-                    onChange={e => updateActiveTab({ url: e.target.value, isDirty: true })}
-                    placeholder={
-                      activeTab.apiType === 'GRAPHQL'
-                        ? `Por defecto del entorno: ${editableGraphqlUrl || 'URL GraphQL'}`
-                        : `Ruta relativa (/V1/...) o URL completa (${editableRestUrl || 'URL REST'})`
-                    }
-                    className="flex-1 min-w-[220px] px-3 py-1.5 text-xs font-mono rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  />
-
-                  {/* Save Buttons */}
-                  <button
-                    type="button"
-                    onClick={() => handleSaveActiveTab(false)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
-                    title="Guardar petición en colección"
-                  >
-                    <Save className="w-3.5 h-3.5 text-indigo-500" />
-                    <span>Guardar</span>
-                  </button>
-
-                  {activeTab.savedRequestId && (
                     <button
                       type="button"
-                      onClick={() => handleSaveActiveTab(true)}
-                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold"
-                      title="Guardar como nueva petición"
+                      onClick={() => handleSaveActiveTab(false)}
+                      className="flex items-center gap-1.5 px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                      title="Guardar petición (Cmd/Ctrl + S)"
                     >
-                      Guardar como...
+                      <Save className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>Save</span>
                     </button>
-                  )}
 
-                  {/* Send / Cancel Button */}
+                    {activeTab.savedRequestId && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveActiveTab(true)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold"
+                        title="Guardar como nueva petición"
+                      >
+                        Save As...
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Unified Postman-style Method + URL + Send Bar */}
+                <div className="flex items-stretch gap-2">
+                  <div className="flex-1 flex items-center rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus-within:ring-2 focus-within:ring-indigo-500/40 focus-within:border-indigo-500 overflow-hidden">
+                    <select
+                      value={activeTab.method}
+                      onChange={e => updateActiveTab({ method: e.target.value as HttpMethod, isDirty: true })}
+                      className={`px-3 py-2 text-xs font-mono font-extrabold bg-slate-100/80 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 focus:outline-none cursor-pointer ${METHOD_COLOR_CLASSES[activeTab.method]}`}
+                    >
+                      {activeTab.apiType === 'GRAPHQL' ? (
+                        <>
+                          <option value="POST">POST</option>
+                          <option value="GET">GET</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="GET">GET</option>
+                          <option value="POST">POST</option>
+                          <option value="PUT">PUT</option>
+                          <option value="PATCH">PATCH</option>
+                          <option value="DELETE">DELETE</option>
+                        </>
+                      )}
+                    </select>
+
+                    <input
+                      type="text"
+                      value={activeTab.url}
+                      onChange={e => updateActiveTab({ url: e.target.value, isDirty: true })}
+                      placeholder={
+                        activeTab.apiType === 'GRAPHQL'
+                          ? `Enter request URL (por defecto: ${editableGraphqlUrl || '{{magentoUrl}}'})`
+                          : `Enter request URL (/V1/... o ${editableRestUrl || '{{magentoRestUrl}}'})`
+                      }
+                      className="flex-1 px-3 py-2 text-xs font-mono bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
+                    />
+                  </div>
+
                   {activeTab.isLoading ? (
                     <button
                       type="button"
                       onClick={() => abortControllerRef.current?.abort()}
-                      className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm"
+                      className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm"
                     >
                       <Square className="w-3.5 h-3.5 fill-current" />
-                      <span>Cancelar</span>
+                      <span>Cancel</span>
                     </button>
                   ) : (
                     <button
                       type="button"
                       onClick={handleSendRequest}
-                      className="flex items-center gap-1.5 px-5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-md shadow-indigo-600/20"
+                      className="flex items-center gap-1.5 px-6 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-600/20"
                       title="Enviar petición (Cmd/Ctrl + Enter)"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>Enviar</span>
+                      <span>Send</span>
                     </button>
                   )}
                 </div>
@@ -1416,10 +1708,10 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
                 {/* Resolved URL Preview */}
                 <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono px-1">
                   <span className="truncate">
-                    <strong className="text-slate-500 dark:text-slate-300">Destino resuelto:</strong>{' '}
+                    <strong className="text-slate-500 dark:text-slate-300">Resuelta:</strong>{' '}
                     {resolvedUrlPreview || '(Define URL en el entorno o arriba)'}
                   </span>
-                  <span className="shrink-0 text-[10px] text-slate-400">Tip: Cmd/Ctrl + Enter para enviar</span>
+                  <span className="shrink-0 text-[10px] text-slate-400">Cmd/Ctrl+Enter Enviar · Cmd/Ctrl+S Guardar</span>
                 </div>
               </div>
             )}
@@ -1462,6 +1754,21 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
                       }`}
                     >
                       {activeTab.apiType === 'GRAPHQL' ? 'Variables (JSON)' : 'Body (JSON)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReqPanelTab('auth')}
+                      className={`px-3 py-1.5 text-xs font-bold border-b-2 transition-colors flex items-center gap-1 ${
+                        reqPanelTab === 'auth'
+                          ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400'
+                          : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>Auth</span>
+                      {activeTab.authType && activeTab.authType !== 'inherit' && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      )}
                     </button>
                     <button
                       type="button"
@@ -1616,6 +1923,95 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
                           placeholder='{"key": "{{value}}"}'
                         />
                       )
+                    )}
+
+                    {reqPanelTab === 'auth' && (
+                      <div className="space-y-4 max-w-xl">
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block">
+                            Tipo de Autorización (Authorization)
+                          </label>
+                          <select
+                            value={activeTab.authType || 'inherit'}
+                            onChange={e => updateActiveTab({ authType: e.target.value as StudioAuthType, isDirty: true })}
+                            className="w-full px-3 py-2 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                          >
+                            <option value="inherit">Heredar del Entorno (Inherit from Environment)</option>
+                            <option value="bearer">Bearer Token</option>
+                            <option value="basic">Basic Auth (Username / Password)</option>
+                            <option value="apikey">API Key (Header)</option>
+                          </select>
+                        </div>
+
+                        {(!activeTab.authType || activeTab.authType === 'inherit') && (
+                          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                            Esta petición heredará automáticamente los headers de autorización configurados en el entorno activo (<strong>{activeEnv?.name || 'N/A'}</strong>).
+                          </div>
+                        )}
+
+                        {activeTab.authType === 'bearer' && (
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">
+                              Token (soporta {'{{token}}'} o {'{{customerToken}}'})
+                            </label>
+                            <input
+                              type="text"
+                              value={activeTab.authToken || ''}
+                              onChange={e => updateActiveTab({ authToken: e.target.value, isDirty: true })}
+                              placeholder="{{token}}"
+                              className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                            />
+                          </div>
+                        )}
+
+                        {activeTab.authType === 'basic' && (
+                          <div className="grid grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">Username</label>
+                              <input
+                                type="text"
+                                value={activeTab.authUsername || ''}
+                                onChange={e => updateActiveTab({ authUsername: e.target.value, isDirty: true })}
+                                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">Password</label>
+                              <input
+                                type="password"
+                                value={activeTab.authPassword || ''}
+                                onChange={e => updateActiveTab({ authPassword: e.target.value, isDirty: true })}
+                                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {activeTab.authType === 'apikey' && (
+                          <div className="grid grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">Header Key</label>
+                              <input
+                                type="text"
+                                value={activeTab.authApiKeyName || ''}
+                                onChange={e => updateActiveTab({ authApiKeyName: e.target.value, isDirty: true })}
+                                placeholder="X-Api-Key"
+                                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-xs font-semibold text-slate-600 dark:text-slate-300 block">Value</label>
+                              <input
+                                type="text"
+                                value={activeTab.authApiKeyValue || ''}
+                                onChange={e => updateActiveTab({ authApiKeyValue: e.target.value, isDirty: true })}
+                                placeholder="{{apiKey}}"
+                                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     )}
 
                     {reqPanelTab === 'headers' && (
@@ -2023,23 +2419,57 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
 
                         {resPanelTab === 'body' && (
                           <div className="space-y-2">
-                            <div className="flex items-center gap-2">
-                              <input
-                                type="text"
-                                value={responseSearch}
-                                onChange={e => setResponseSearch(e.target.value)}
-                                placeholder="Filtrar líneas en la respuesta..."
-                                className="w-64 px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                              />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800">
+                                {(['pretty', 'raw', 'preview'] as ResponseViewMode[]).map(mode => (
+                                  <button
+                                    key={mode}
+                                    type="button"
+                                    onClick={() => setResponseViewMode(mode)}
+                                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold capitalize transition-all ${
+                                      responseViewMode === mode
+                                        ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                                    }`}
+                                  >
+                                    {mode === 'pretty' ? 'Pretty' : mode === 'raw' ? 'Raw' : 'Preview'}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {responseViewMode !== 'preview' && (
+                                <input
+                                  type="text"
+                                  value={responseSearch}
+                                  onChange={e => setResponseSearch(e.target.value)}
+                                  placeholder="Filtrar líneas en la respuesta..."
+                                  className="w-64 px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                                />
+                              )}
                             </div>
-                            <pre className="p-3.5 rounded-xl bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto border border-slate-800 leading-relaxed">
-                              {responseSearch.trim()
-                                ? formattedResponseText
+
+                            {responseViewMode === 'preview' ? (
+                              <iframe
+                                title="Response HTML Preview"
+                                sandbox=""
+                                srcDoc={activeTab.result.rawResponseBody || '<pre>(Respuesta vacía)</pre>'}
+                                className="w-full h-72 rounded-xl border border-slate-200 dark:border-slate-800 bg-white"
+                              />
+                            ) : (
+                              <pre className="p-3.5 rounded-xl bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto border border-slate-800 leading-relaxed whitespace-pre-wrap break-words">
+                                {(() => {
+                                  const text = responseViewMode === 'raw'
+                                    ? (activeTab.result.rawResponseBody || '')
+                                    : formattedResponseText;
+                                  if (!text) return '(Respuesta vacía)';
+                                  if (!responseSearch.trim()) return text;
+                                  return text
                                     .split('\n')
                                     .filter(line => line.toLowerCase().includes(responseSearch.toLowerCase()))
-                                    .join('\n') || '(Sin coincidencias)'
-                                : formattedResponseText || '(Respuesta vacía)'}
-                            </pre>
+                                    .join('\n') || '(Sin coincidencias)';
+                                })()}
+                              </pre>
+                            )}
                           </div>
                         )}
 
@@ -2290,6 +2720,111 @@ export const ApiStudioView: React.FC<ApiStudioViewProps> = ({
                 className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
               >
                 Guardar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* IMPORT POSTMAN / cURL MODAL */}
+      {importModalOpen && (
+        <div className="fixed inset-0 z-[110] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Upload className="w-4 h-4 text-indigo-500" />
+                  <span>Importar desde Postman o cURL</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Sube un archivo JSON o pega directamente el contenido
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setImportTab('collection')}
+                className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                  importTab === 'collection'
+                    ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                Colección Postman (.json)
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportTab('curl')}
+                className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                  importTab === 'curl'
+                    ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                Comando cURL
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportTab('environment')}
+                className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                  importTab === 'environment'
+                    ? 'bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                Entorno Postman (.json)
+              </button>
+            </div>
+
+            {importTab !== 'curl' && (
+              <label className="flex items-center justify-center gap-2 p-3 rounded-xl border border-dashed border-indigo-300 dark:border-indigo-700 bg-indigo-50/50 dark:bg-indigo-950/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                <Upload className="w-4 h-4" />
+                <span>Seleccionar archivo .json desde tu equipo</span>
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportFileUpload}
+                  className="hidden"
+                />
+              </label>
+            )}
+
+            <textarea
+              value={importText}
+              onChange={e => setImportText(e.target.value)}
+              rows={9}
+              placeholder={
+                importTab === 'curl'
+                  ? "curl -X POST 'https://example.com/graphql' -H 'Content-Type: application/json' -d '{\"query\":\"{ storeConfig { store_code } }\"}'"
+                  : 'Pega aquí el JSON exportado desde Postman...'
+              }
+              className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isImporting || !importText.trim()}
+                onClick={handleExecuteImport}
+                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50"
+              >
+                {isImporting ? 'Importando...' : 'Importar Ahora'}
               </button>
             </div>
           </div>

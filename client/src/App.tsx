@@ -410,6 +410,9 @@ export function App() {
             onEnvironmentUpdated={updatedEnv => {
               setEnvironments(prev => prev.map(e => (e.id === updatedEnv.id ? updatedEnv : e)));
             }}
+            onEnvironmentCreated={newEnv => {
+              setEnvironments(prev => [...prev, newEnv]);
+            }}
           />
         )}
       </main>

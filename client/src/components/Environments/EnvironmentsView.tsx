@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Server, Plus, Edit2, Trash2, CheckCircle2, ArrowLeft, Save, Variable, CopyPlus, Search, X, ShieldAlert, Download, CheckSquare, Square } from 'lucide-react';
+import { Server, Plus, Edit2, Trash2, CheckCircle2, ArrowLeft, Save, Variable, CopyPlus, Search, X, ShieldAlert, Download, Upload, CheckSquare, Square } from 'lucide-react';
 import { Environment } from '../../types';
 import { useFeedback } from '../../context/FeedbackContext';
 import { api } from '../../api';
 import { Pagination } from '../common/Pagination';
 import { downloadJson, sanitizeFilename } from '../../utils/fileTransfer';
+import { parsePostmanEnvironment, exportEnvironmentToPostman } from '../../utils/postmanTransfer';
 
 interface SimpleHeaderRow {
   id: string;
@@ -857,6 +858,46 @@ export const EnvironmentsView: React.FC<EnvironmentsViewProps> = ({
                   ? `Exportar (${selectedEnvIds.length})`
                   : 'Exportar seleccionados'}
               </span>
+            </button>
+          )}
+
+          <label className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 text-xs font-bold cursor-pointer transition-all shadow-xs" title="Importar archivo .postman_environment.json">
+            <Upload className="w-3.5 h-3.5" />
+            <span>Importar Postman</span>
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={async e => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                try {
+                  const text = await file.text();
+                  const parsed = parsePostmanEnvironment(JSON.parse(text));
+                  await onSaveEnvironment(parsed);
+                  toast(`Entorno "${parsed.name}" importado de Postman`, 'success');
+                } catch (err: any) {
+                  toast(err.message || 'Error importando entorno Postman', 'error');
+                }
+              }}
+            />
+          </label>
+
+          {selectedEnvIds.length === 1 && (
+            <button
+              onClick={() => {
+                const env = environments.find(e => e.id === selectedEnvIds[0]);
+                if (env) {
+                  exportEnvironmentToPostman(env);
+                  toast(`Entorno "${env.name}" exportado para Postman`, 'success');
+                }
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-700 dark:text-amber-300 text-xs font-bold transition-all shadow-xs"
+              title="Descargar entorno seleccionado en formato .postman_environment.json"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Exportar Postman</span>
             </button>
           )}
 
